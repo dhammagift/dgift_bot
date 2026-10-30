@@ -385,7 +385,7 @@ async def handle_extra_toggle(update: Update, context: CallbackContext):
 
 # === Uposatha schedule as plain text (engine: dg-node-prod uposatha-core.js via upo.js) ===
 UPO_WORDS = {"uposatha", "упосатха", "упосатхи", "упосатху"}
-UPO_DEFAULT_TZ = "Asia/Kolkata"  # Bodh Gaya; without a city the day runs 18:00 to 18:00
+UPO_DEFAULT_TZ = "Asia/Kolkata"  # Bodh Gaya; without a city the list uses its sunset and dawn
 UPO_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upo_cache.json")
 GEO_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo_cache.json")
 GEO_CACHE_VERSION = 3  # bump it when the labels change: the cache lives on disk and has no expiry
@@ -693,7 +693,7 @@ async def inline_query(update: Update, context: CallbackContext):
                     id=f"uposatha_{i}",
                     # no emoji in the title: Telegram would draw it again as the item's thumbnail (two moons)
                     title=("Дни Упосатхи на 30 дней" if ru else "Uposatha days, next 30 days") + where,
-                    description=(("Бодхгая, 18:00→18:00 · свой город: «упосатха Алматы»" if ru else "Bodh Gaya, 18:00 to 18:00 · your city: «uposatha Almaty»")
+                    description=(("Бодхгая, по закату и рассвету · свой город: «упосатха Алматы»" if ru else "Bodh Gaya, by sunset and dawn · your city: «uposatha Almaty»")
                                  if not place else ("Отправить расписание в чат" if ru else "Send the schedule to the chat")),
                     input_message_content=InputTextMessageContent(upo, parse_mode="HTML", disable_web_page_preview=True),
                     reply_markup=upo_keyboard(share_lang, place),
