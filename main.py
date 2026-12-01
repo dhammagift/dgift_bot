@@ -270,10 +270,10 @@ def dict_url_for(q: str, lang: str) -> str:
 # === Клавиатуры и Форматирование ===
 # A text id (mn114, sn56.11, an3.53-55, pc32): the reader can show it in all six Pali editions side by side
 TEXT_ID_RE = re.compile(r'^[a-z][a-z-]*\d', re.I)
-EDITIONS_ALL = "th,bjt,my,mso,ms,pts"
 
+# the site's Compare (mode=multi): every edition, then the translations (owner 2026-12-01: «пусть работает как compare»)
 def editions_url(q: str, lang: str) -> str:
-    return f"https://dhamma.gift/{urllib.parse.quote(q)}?mode=multi&editions={EDITIONS_ALL}{'&lang=ru' if lang == 'ru' else ''}"
+    return f"https://dhamma.gift/{urllib.parse.quote(q)}?mode=multi{'&lang=ru' if lang == 'ru' else ''}"
 
 def create_keyboard(original_query: str, lang: str = "en", is_inline: bool = False) -> InlineKeyboardMarkup:
     link_q = get_link_query(original_query)
