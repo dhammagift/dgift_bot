@@ -270,7 +270,7 @@ def dict_url_for(q: str, lang: str) -> str:
 # === Клавиатуры и Форматирование ===
 # A text id (mn114, sn56.11, an3.53-55, pc32): the reader can show it in all six Pali editions side by side
 TEXT_ID_RE = re.compile(r'^[a-z][a-z-]*\d', re.I)
-EDITIONS_ALL = "th,bjt,my,ms,mso,pts"
+EDITIONS_ALL = "th,bjt,my,mso,ms,pts"
 
 def editions_url(q: str, lang: str) -> str:
     return f"https://dhamma.gift/{urllib.parse.quote(q)}?mode=multi&editions={EDITIONS_ALL}{'&lang=ru' if lang == 'ru' else ''}"
