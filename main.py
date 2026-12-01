@@ -298,7 +298,7 @@ def create_keyboard(original_query: str, lang: str = "en", is_inline: bool = Fal
         [InlineKeyboardButton(text=label_site, url=search_url)]
     ]
     if TEXT_ID_RE.match(link_q or ""):
-        label_eds = "📜 Pali Editions"
+        label_eds = "📜 Сравнить 6 редакций Пали" if lang == "ru" else "📜 Compare 6 Pali Editions"
         keyboard.insert(1, [InlineKeyboardButton(text=label_eds, url=editions_url(link_q, lang))])
     return InlineKeyboardMarkup(keyboard)
 
