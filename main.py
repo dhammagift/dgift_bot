@@ -7,6 +7,8 @@ import re
 import sys
 import urllib.parse
 import hashlib
+import html
+import functools
 
 # Telegram Core
 from telegram import (
@@ -132,22 +134,27 @@ logger = logging.getLogger(__name__)
 USER_DATA_FILE = f"user_data_{bot_name}.json"
 DEFAULT_LANG = "en"
 
-def load_user_data() -> dict:
+def _read_user_data() -> dict:
     if not os.path.exists(USER_DATA_FILE): return {}
+    with open(USER_DATA_FILE, "r", encoding="utf-8") as f: return json.load(f)
+
+def load_user_data() -> dict:
     try:
-        with open(USER_DATA_FILE, "r", encoding="utf-8") as f: return json.load(f)
+        return _read_user_data()
     except Exception as e:
         logger.error(f"Error loading user_data: {e}")
         return {}
 
 def save_user_data(user_id: int, key: str, value: str):
     try:
-        data = load_user_data()
+        data = _read_user_data()  # raises on an unreadable file: it must not be replaced with one user's settings
         user_id_str = str(user_id)
         if user_id_str not in data: data[user_id_str] = {}
         data[user_id_str][key] = value
-        with open(USER_DATA_FILE, "w", encoding="utf-8") as f:
+        tmp = USER_DATA_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, USER_DATA_FILE)
     except Exception as e: logger.error(f"Error saving user_data: {e}")
 
 def get_user_lang(user_id: int) -> str:
@@ -164,18 +171,14 @@ def uniCoder(text):
     for pattern, repl in replacements: text = text.replace(pattern, repl)
     return text
 
+@functools.lru_cache(maxsize=200_000)  # room for the whole word list (127k), bounded for what users type
 def normalize(text: str) -> str:
     if not text: return text
-    if not hasattr(normalize, "cache"): normalize.cache = {}
-    if text in normalize.cache: return normalize.cache[text]
-    
     text_lower = text.lower()
     replacements = [("aa", "a"), ("ii", "i"), ("uu", "u"), ('"n', "n"), ("~n", "n"), (".t", "t"), (".d", "d"), (".n", "n"), (".m", "m"), (".l", "l"), (".h", "h")]
     for pattern, repl in replacements: text_lower = text_lower.replace(pattern, repl)
     
-    result = (text_lower.replace("ṁ", "m").replace("ṃ", "m").replace("ṭ", "t").replace("ḍ", "d").replace("ṇ", "n").replace("ṅ", "n").replace("ñ", "n").replace("ā", "a").replace("ī", "i").replace("ū", "u").replace(".", " "))
-    normalize.cache[text] = result
-    return result
+    return (text_lower.replace("ṁ", "m").replace("ṃ", "m").replace("ṭ", "t").replace("ḍ", "d").replace("ṇ", "n").replace("ṅ", "n").replace("ñ", "n").replace("ā", "a").replace("ī", "i").replace("ū", "u").replace(".", " "))
 
 def get_link_query(text: str) -> str:
     """
@@ -215,7 +218,9 @@ def autocomplete(prefix: str, max_results: int = 29) -> list[str]:
         prefix_n = normalize(prefix)
         starts_with = [w for n, words in normalized_dict.items() if n.startswith(prefix_n) for w in words]
         contains = [w for n, words in normalized_dict.items() if prefix_n in n and not n.startswith(prefix_n) for w in words]
-        suggestions = (sorted(list(set(starts_with)), key=lambda x: normalize(x)) + sorted(list(set(contains)), key=lambda x: normalize(x)))[:max_results]
+        # Version-style order: sn15.2 before sn15.10 (digit runs compare as numbers)
+        natkey = lambda x: [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", normalize(x))]
+        suggestions = (sorted(set(starts_with), key=natkey) + sorted(set(contains), key=natkey))[:max_results]
         return suggestions
     except Exception as e:
         logger.error(f"Autocomplete error: {e}")
@@ -261,11 +266,11 @@ def get_query_id(text: str) -> str:
 
 # === Site links (clean paths: dhamma.gift/<word>, dict.dhamma.gift/<word>) ===
 def site_url(q: str, lang: str) -> str:
-    return f"https://dhamma.gift/{urllib.parse.quote(q)}{'?lang=ru' if lang == 'ru' else ''}"
+    return f"https://dhamma.gift/{urllib.parse.quote(q, safe='')}{'?lang=ru' if lang == 'ru' else ''}"
 
 def dict_url_for(q: str, lang: str) -> str:
     # ?silent: open the dictionary straight away, without flashing the home page
-    return f"https://dict.dhamma.gift/{'ru/' if lang == 'ru' else ''}{urllib.parse.quote(q)}?silent"
+    return f"https://dict.dhamma.gift/{'ru/' if lang == 'ru' else ''}{urllib.parse.quote(q, safe='')}?silent"
 
 # === Клавиатуры и Форматирование ===
 # A text id (mn114, sn56.11, an3.53-55, pc32): the reader can show it in all six Pali editions side by side
@@ -274,7 +279,7 @@ TEXT_ID_RE = re.compile(r'^[a-z][a-z-]*\d', re.I)
 # the site's Compare (mode=multi): every edition, then the translations, in columns for this visit only (view=columns
 # leaves the reader's own setting alone) - owner 2026-12-01
 def editions_url(q: str, lang: str) -> str:
-    return f"https://dhamma.gift/{urllib.parse.quote(q)}?mode=multi&view=columns{'&lang=ru' if lang == 'ru' else ''}"
+    return f"https://dhamma.gift/{urllib.parse.quote(q, safe='')}?mode=multi&view=columns{'&lang=ru' if lang == 'ru' else ''}"
 
 def create_keyboard(original_query: str, lang: str = "en", is_inline: bool = False) -> InlineKeyboardMarkup:
     link_q = get_link_query(original_query)
@@ -303,6 +308,8 @@ def create_keyboard(original_query: str, lang: str = "en", is_inline: bool = Fal
     return InlineKeyboardMarkup(keyboard)
 
 def format_message_with_links(display_text: str, link_query: str, lang: str = "en", meaning: str = "") -> str:
+    # The typed text is not markup: a "<" would break the message, a whole tag would be sent in the bot's name
+    display_text = html.escape(display_text, quote=False)
     # `meaning`: the short DPD meaning (HTML, see dpdmini.py), shown under the word when the word is in the mini dictionary
     if meaning:
         display_text = f"{display_text}\n\n{meaning}"
@@ -323,7 +330,7 @@ async def set_menu_button(update: Update, lang: str):
 async def start(update: Update, context: CallbackContext):
     user_lang = get_user_lang(update.effective_user.id)
     keyboard = [[InlineKeyboardButton("Русский" if user_lang == 'en' else "English", callback_data=f"lang_set:{user_lang}")]]
-    await update.message.reply_text(WELCOME_MESSAGES[user_lang], reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML", disable_web_page_preview=True)
+    await update.effective_message.reply_text(WELCOME_MESSAGES[user_lang], reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML", disable_web_page_preview=True)
     await set_menu_button(update, user_lang)
 
 async def handle_language_selection(update: Update, context: CallbackContext):
@@ -391,7 +398,7 @@ async def handle_extra_toggle(update: Update, context: CallbackContext):
     new_lang = 'en' if query.data.split(':')[1] == 'ru' else 'ru'
     save_user_data(query.from_user.id, 'lang', new_lang)
     keyboard = [[InlineKeyboardButton("English" if new_lang == "ru" else "Русский", callback_data=f"extra_toggle:{new_lang}")]]
-    private = query.message.chat.type == "private"
+    private = bool(query.message) and query.message.chat.type == "private"
     await query.edit_message_text(text=EXTRA_MESSAGES[new_lang].replace("{bot}", context.bot.username), reply_markup=extra_keyboard(new_lang, private), disable_web_page_preview=True)
 
 # === Uposatha schedule as plain text (engine: dg-node-prod uposatha-core.js via upo.js) ===
@@ -399,7 +406,7 @@ UPO_WORDS = {"uposatha", "упосатха", "упосатхи", "упосатх
 UPO_DEFAULT_TZ = "Asia/Kolkata"  # Bodh Gaya; without a city the list uses its sunset and dawn
 UPO_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "upo_cache.json")
 GEO_CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "geo_cache.json")
-GEO_CACHE_VERSION = 3  # bump it when the labels change: the cache lives on disk and has no expiry
+GEO_CACHE_VERSION = 4  # bump it when the labels change: the cache lives on disk and has no expiry
 # Which geocoder answers: "online" is the Open-Meteo API, "offline" the 34k cities kept in geo/ (instant,
 # no network, tolerates typos, but holds ~90 MB). Switched with /geo, remembered in geo_mode.txt; the file
 # wins over the GEO_MODE environment variable.
@@ -432,7 +439,7 @@ def _cache_read(path: str) -> dict:
 def _cache_write(path: str, cache: dict, keep: int):
     try:
         if len(cache) > keep:
-            for k in sorted(cache, key=lambda k: cache[k][0] if isinstance(cache[k], list) and cache[k] and isinstance(cache[k][0], (int, float)) else 0)[:len(cache) - keep]:
+            for k in sorted(cache, key=lambda k: cache[k][0] if isinstance(cache[k], (list, tuple)) and cache[k] and isinstance(cache[k][0], (int, float)) else 0)[:len(cache) - keep]:
                 cache.pop(k, None)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -464,7 +471,10 @@ async def geocode(name: str, lang: str) -> list:
         if not found:
             # The wrong guess for the language of the name finds nothing at all ("алматы" asked for in English
             # is an empty answer, not a bad one): one retry in the other language covers mixed input.
-            found = await _geocode_request(name, "en" if _geo_lang(name, lang) == "ru" else "ru")
+            retry = await _geocode_request(name, "en" if _geo_lang(name, lang) == "ru" else "ru")
+            if not retry and (found is None or retry is None):
+                return []  # the service did not answer: "not found" must not be remembered
+            found = retry
     _geo_cache[key] = found
     _cache_write(GEO_CACHE_FILE, _geo_cache, 500)
     return found
@@ -474,34 +484,44 @@ def _geo_lang(name: str, lang: str) -> str:
     in Russian: «алматы» with language=en returns nothing while language=ru returns Алматы."""
     return "ru" if re.search(r"[А-Яа-яЁёІіЇїЄєҐґ]", name) else lang
 
-async def _geocode_request(name: str, lang: str) -> list:
+async def _geocode_request(name: str, lang: str):
+    """A list of cities, or None when the request itself failed."""
     import asyncio
     url = "https://geocoding-api.open-meteo.com/v1/search?count=3&format=json&language=%s&name=%s" % (lang, urllib.parse.quote(name))
     try:
         data = await asyncio.to_thread(_fetch_json, url)
     except Exception as e:
         logger.error(f"geocode failed: {e}")
-        return []
+        return None
     return [{"label": ", ".join(dict.fromkeys(x for x in (g.get("name"), g.get("admin1"), g.get("country")) if x)),  # drops repeats like "Алматы, Алматы"
              "id": g.get("id"), "lat": g["latitude"], "lon": g["longitude"], "tz": g.get("timezone", "UTC")}
             for g in data.get("results", [])]
+
+_node_slots = asyncio.Semaphore(4)
 
 async def uposatha_text(lang: str, place: dict = None) -> str:
     import asyncio, time
     # The schedule is cached for an hour, and the key carries the mtimes of what produces it — the script and the engine
     # it requires (_upo_mtime): editing either (a new layout, another column, a new rule for the key days) must not keep
     # serving the text it produced before the edit. That is why "не поменялось": the cache outlived the change.
-    key = (lang, place["label"] if place else None, _upo_mtime())
+    key = (lang, *((place["label"], place["lat"], place["lon"], place["tz"]) if place else (None,)), _upo_mtime())
     hit = _upo_cache.get(key)
     if hit and time.time() - hit[0] < 3600:
         return hit[1]
     args = [lang, place["tz"] if place else UPO_DEFAULT_TZ, "30"]
     if place:
         args += [str(place["lat"]), str(place["lon"]), place["label"]]
-    proc = await asyncio.create_subprocess_exec(
-        "node", UPO_JS, *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    out, _ = await proc.communicate()
+    async with _node_slots:
+        proc = await asyncio.create_subprocess_exec(
+            "node", UPO_JS, *args,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 15)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.error("upo.js timed out")
+            return ""
     text = out.decode().strip()
     if text:
         _upo_cache[key] = (time.time(), text)
@@ -544,14 +564,14 @@ async def geo_command(update: Update, context: CallbackContext):
         set_geo_mode("offline")
         await asyncio.to_thread(geolocal.load)
     elif arg:
-        await update.message.reply_text("Использование: /geo online | /geo offline")
+        await update.effective_message.reply_text("Использование: /geo online | /geo offline")
         return
     try:
         with open("/proc/self/status") as f:
             rss = int(next(l.split()[1] for l in f if l.startswith("VmRSS"))) // 1024
     except Exception:
         rss = 0
-    await update.message.reply_text(
+    await update.effective_message.reply_text(
         f"Геокодер: {'офлайн (локальные города)' if geo_mode() == 'offline' else 'онлайн (Open-Meteo)'}\n"
         f"Города в памяти: {'да' if geolocal.loaded() else 'нет'} · RSS {rss} МБ")
 
@@ -559,9 +579,16 @@ _place_labels = {}  # "lat,lon" -> label, so the language button can rebuild the
 _place_ids = {}  # "lat,lon" -> Open-Meteo id, to name the same city in the other language
 _inline_seq = {}    # user_id -> number of the latest inline query, so a superseded keystroke can stop
 
+def _remember(d: dict, key, value, keep: int = 5000):
+    """Set a value as the newest one and drop the oldest over the limit: these maps live as long as the process."""
+    d.pop(key, None)
+    d[key] = value
+    if len(d) > keep:
+        del d[next(iter(d))]
+
 def _inline_touch(user_id: int) -> int:
     seq = _inline_seq.get(user_id, 0) + 1
-    _inline_seq[user_id] = seq
+    _remember(_inline_seq, user_id, seq)
     return seq
 
 def _inline_stale(user_id: int, seq: int) -> bool:
@@ -572,9 +599,9 @@ def upo_keyboard(lang: str, place: dict = None) -> InlineKeyboardMarkup:
     where = "-"
     if place:
         where = f"{round(place['lat'], 2)},{round(place['lon'], 2)},{place['tz']}"
-        _place_labels[where.rsplit(",", 1)[0]] = place["label"]
+        _remember(_place_labels, where.rsplit(",", 1)[0], place["label"])
         if place.get("id"):
-            _place_ids[where.rsplit(",", 1)[0]] = place["id"]
+            _remember(_place_ids, where.rsplit(",", 1)[0], place["id"])
     label = "Язык Ru/En" if lang == "ru" else "Lang En/Ru"
     new_lang = "en" if lang == "ru" else "ru"
     cal_label = "📅 Календарь упосатх" if lang == "ru" else "📅 Uposatha calendar"
@@ -584,23 +611,40 @@ def upo_keyboard(lang: str, place: dict = None) -> InlineKeyboardMarkup:
         InlineKeyboardButton(cal_label, url=cal_url),
     ]])
 
+def parse_upo_callback(data: str):
+    """"upo:<lang>:<-|lat,lon,tz>" -> (lang, None | (lat, lon, tz) as strings). ValueError on anything else: a client
+    can send any callback_data, and these values go into a URL and into the arguments of node."""
+    _, lang, where = data.split(":", 2)
+    if lang not in ("en", "ru"):
+        raise ValueError("lang")
+    if where == "-":
+        return lang, None
+    lat, lon, tz = where.split(",", 2)
+    if not (-90 <= float(lat) <= 90 and -180 <= float(lon) <= 180 and re.fullmatch(r"[A-Za-z0-9_/+-]{1,64}", tz)):
+        raise ValueError("place")
+    return lang, (lat, lon, tz)
+
 async def upo_toggle(update: Update, context: CallbackContext):
     query = update.callback_query
     await query.answer()
-    _, lang, where = query.data.split(":", 2)
-    place = None
-    if where != "-":
-        lat, lon, tz = where.split(",", 2)
+    try:
+        lang, where = parse_upo_callback(query.data)
+    except ValueError:
+        return
+    place = place_id = None
+    if where:
+        lat, lon, tz = where
         place = {"lat": float(lat), "lon": float(lon), "tz": tz, "label": _place_labels.get(f"{lat},{lon}", tz)}
-    if place and _place_ids.get(where.rsplit(",", 1)[0]):
+        place_id = _place_ids.get(f"{lat},{lon}")
+    if place_id:
         # The saved label is in the language it was found in: ask Open-Meteo for the same place by id in the new one.
         try:
-            g = await asyncio.to_thread(_fetch_json, "https://geocoding-api.open-meteo.com/v1/get?id=%s&language=%s" % (_place_ids[where.rsplit(",", 1)[0]], lang))
+            g = await asyncio.to_thread(_fetch_json, "https://geocoding-api.open-meteo.com/v1/get?id=%s&language=%s" % (place_id, lang))
             place["label"] = ", ".join(dict.fromkeys(x for x in (g.get("name"), g.get("admin1"), g.get("country")) if x))
         except Exception as e:
             logger.error(f"place relabel failed: {e}")
     text = await uposatha_text(lang, place)
-    await query.edit_message_text(text=text, reply_markup=upo_keyboard(lang, place), parse_mode="HTML", disable_web_page_preview=True)
+    await query.edit_message_text(text=text or "—", reply_markup=upo_keyboard(lang, place), parse_mode="HTML", disable_web_page_preview=True)
 
 def saved_place(user_id: int):
     """The city the inline query falls back to (it is not used by the command: "/uposatha" without an argument
@@ -629,24 +673,24 @@ async def uposatha_command(update: Update, context: CallbackContext):
     elif name:
         found = await geocode(name, lang)
         if not found:
-            await update.message.reply_text("Город не найден 🤷" if ru else "City not found 🤷")
+            await update.effective_message.reply_text("Город не найден 🤷" if ru else "City not found 🤷")
             return
         place = found[0]
         save_user_data(user_id, "city", json.dumps(place, ensure_ascii=False))
-        note = (f"{place['label']} — сохранённый город · /uposatha reset — сбросить" if ru
-                else f"{place['label']} — saved city · /uposatha reset to clear it")
+        note = (f"{html.escape(place['label'])} — сохранённый город · /uposatha reset — сбросить" if ru
+                else f"{html.escape(place['label'])} — saved city · /uposatha reset to clear it")
     else:
         place = saved_place(user_id)
-        note = ((f"{place['label']} — сохранённый город · /uposatha reset — сбросить" if ru
-                 else f"{place['label']} — saved city · /uposatha reset to clear it") if place
+        note = ((f"{html.escape(place['label'])} — сохранённый город · /uposatha reset — сбросить" if ru
+                 else f"{html.escape(place['label'])} — saved city · /uposatha reset to clear it") if place
                 else ("/uposatha &lt;город&gt; — расписание для города" if ru
                       else "/uposatha &lt;city&gt; — the schedule for a city"))
     text = await uposatha_text(lang, place)
-    await update.message.reply_text((text or "—") + "\n\n" + note, reply_markup=upo_keyboard(lang, place), parse_mode="HTML", disable_web_page_preview=True)
+    await update.effective_message.reply_text((text or "—") + "\n\n" + note, reply_markup=upo_keyboard(lang, place), parse_mode="HTML", disable_web_page_preview=True)
 
 async def inline_query(update: Update, context: CallbackContext):
     query_text = update.inline_query.query.strip()
-    logger.info(f"inline query from {update.inline_query.from_user.id}: {query_text!r}")
+    logger.info(f"inline query from {update.inline_query.from_user.id}: {len(query_text)} chars")
     user_id = update.inline_query.from_user.id
     
     # Получаем настройки языка
@@ -663,6 +707,9 @@ async def inline_query(update: Update, context: CallbackContext):
     action_text = "Открыть Dhamma.gift Ru" if share_lang == "ru" else "Open Dhamma.gift En"
     btn_text = f"🔎 {action_text}: {link_q}" if query_text else f"🔎 {action_text}"
     
+    if len(btn_text) > 64:  # the button label is limited; the link below keeps the whole query
+        btn_text = btn_text[:63] + "…"
+
     # Формируем URL для WebApp
     final_url = site_url(link_q if query_text else "", share_lang)
     
@@ -753,7 +800,7 @@ async def handle_message(update: Update, context: CallbackContext):
     user_id = update.effective_user.id
     
     if update.message.via_bot and update.message.via_bot.username in ["dgift_bot", "dhammagift_bot"]: return
-    if re.search(r'http[s]?://', text):
+    if re.search(r'https?://', text, re.I):
         await update.message.reply_text("Пожалуйста, пришлите текст без URL." if get_user_lang(user_id) == "ru" else "Please send text without URLs.")
         return
 
@@ -823,7 +870,8 @@ def main():
         if kinds != ["inline_query"]:
             logger.info(f"update kinds: {kinds}")
         if update.callback_query:
-            logger.info(f"callback_query data={update.callback_query.data!r} inline={bool(update.callback_query.inline_message_id)}")
+            kind = (update.callback_query.data or "").split(":")[0]
+            logger.info(f"callback_query {kind} inline={bool(update.callback_query.inline_message_id)}")
     app.add_handler(TypeHandler(Update, log_update), group=-1)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("language", language_command))
